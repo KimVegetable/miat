@@ -971,7 +971,7 @@ class MP4Parser:
         if version == 0:
             if len(data) < 84:
                 raise ValueError("Insufficient data for tkhd version 0")
-            (version, flags, create_time, modify_time, track_id, reserved, duration,
+            (version, flags, creation_time, modification_time, track_id, reserved, duration,
              reserved2, layer, alt_group, volume, reserved3, *matrix, width, height) = struct.unpack(
                 '>B3sIIIIIQHHHH9iII', data[:84])
 
@@ -996,8 +996,8 @@ class MP4Parser:
         return {
             'version': version,
             'flags': flags,
-            'create_time': create_time,
-            'modify_time': modify_time,
+            'creation_time': creation_time,
+            'modification_time': modification_time,
             'track_id': track_id,
             'reserved': reserved,
             'duration': duration,
