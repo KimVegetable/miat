@@ -2634,12 +2634,20 @@ class MP4Parser:
             mdln = self.parse_mdln(data[8+4+saut_size+4+4: 8+4+saut_size+4+4+mdln_size])
         except Exception:
             mdln = None
-        return {
-            'version': version,
-            'flags': flags,
-            'saut': saut,
-            'mdln': mdln
-        }
+            
+        if mdln == None:
+            return {
+                'version': version,
+                'flags': flags,
+                'saut': saut
+            }
+        else:
+            return {
+                'version': version,
+                'flags': flags,
+                'saut': saut,
+                'mdln': mdln
+            }
 
     def parse_saut(self, data):
         text = data.decode('utf-8', errors='replace').rstrip('\x00')

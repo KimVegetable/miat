@@ -5,7 +5,7 @@ import argparse
 import subprocess
 from datetime import datetime
 
-from analyze.analyze import run_analyze
+# from analyze.analyze import run_analyze
 from export.export_to_csv import export_to_csv
 from export.export_to_json import export_to_json
 from parsers.video_file import VideoFile
@@ -19,6 +19,7 @@ def parse_args():
     parser.add_argument("-sc", "--slack_carver", action='store_true',help="Slack carving mode")
     parser.add_argument("-i", "--input",type=str, help='Directory containing the video files')
     parser.add_argument("-o", "--output", type=str, help='Output directory')
+    parser.add_argument("-s", "--scoring", action='store_true', help='	Anomaly scoring')
     parser.add_argument("-e", '--export', type=str, choices=['csv', 'json'], help='Export parsed data to CSV or JSON')
     parser.add_argument("-a", "--apple", action='store_true', help="Detect tampered videos using Apple \'Photos\'")
     return parser.parse_args()

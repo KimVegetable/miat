@@ -22,6 +22,14 @@ NAL_UNIT_TYPES = {
     19: "Coded slice of an auxiliary coded picture without partitioning",
 }
 
+H264_SLICE_TYPE_MAP = {
+    0: "P",
+    1: "B",
+    2: "I",
+    3: "SP",
+    4: "SI",
+}
+
 def read_ue_safe(bs):
     if bs.pos < bs.len:
         try:
@@ -325,6 +333,24 @@ def parse_nal_type(nal_type, nal_data):
 
 
 def parse_sps(data):
+    # data = b'\x64\x00\x1F\xAC\x56\xC1\xD0\x6B\xA6\xA0\x20\x20\x20\x40\x01\x00'
+    # data = b'\x64\x00\x1F\xAC\x56\xC0\xD4\x3B\xA6\xA0\x20\x20\x20\x40\x01\x00'
+
+    #whatsapp and-and 1
+    # data = b'\x64\x00\x1F\xAC\xB4\x0F\x03\x6F\x51\x12\x90\x50\x60\x60\x6D\x0A\x13\x50'
+    #whatsapp and-and 2
+    # data = b'\x64\x00\x16\xAC\xB4\x0F\x03\x6D\x35\x01\x01\x01\x07\x8B\x17\x50'
+
+    #whatsapp and-ios
+    # data = b'\x42\x00\x1F\xAB\x20\x1A\x87\xB4\xD4\x04\x04\x04\x08'
+    # data = b'\x42\x00\x1F\xAB\x20\x3C\x0D\x74\xD4\x04\x04\x04\x08'
+    # data = b'\x42\x00\x1F\xAB\x40\x6A\x1E\xD3\x50\x10\x10\x10\x20\x01\x00'
+    # data = b'\x42\x00\x1F\xAB\x40\xF0\x35\xD3\x50\x10\x10\x10\x20\x01\x00'
+
+    #whatsapp 4.1.4.
+    # data = b'\x64\x00\x1F\xAC\xB4\x0F\x03\x6F\x51\x12\x90\x50\x60\x60\x6D\x0A\x13\x50'
+    # data = b'\x64\x00\x16\xAC\xB4\x0F\x03\x6D\x35\x01\x01\x01\x07\x8B\x17\x50'/
+
     bs = BitStream(data)
 
     profile_idc = read_uint_safe(bs, 8)
@@ -713,6 +739,13 @@ def parse_sei_payload(payload_type, payload_data):
         'type': payload_type,
         'data': payload_data
     }
+
+
+def normalize_h264_slice_type(raw_slice_type):
+    if raw_slice_type is None:
+        return None, None
+    slice_type_mod = raw_slice_type % 5
+    return H264_SLICE_TYPE_MAP.get(slice_type_mod, raw_slice_type), slice_type_mod
 
 
 def parse_slice(data, sps, pps, nal_unit_type, nal_ref_idc):
@@ -1374,8 +1407,9 @@ def parse_slice_header(bs, sps, pps, nal_unit_type, nal_ref_idc):
     slice_header['first_mb_in_slice'] = read_ue_safe(bs)
 
     raw_slice_type = read_ue_safe(bs)
-    slice_header['slice_type'] = raw_slice_type
-    st_mod = raw_slice_type % 5  # (P=0, B=1, I=2, SP=3, SI=4)
+    normalized_slice_type, st_mod = normalize_h264_slice_type(raw_slice_type)
+    slice_header['raw_slice_type'] = raw_slice_type
+    slice_header['slice_type'] = normalized_slice_type
 
     slice_header['pic_parameter_set_id'] = read_ue_safe(bs)
 
@@ -1633,7 +1667,7 @@ def parse_pred_weight_table(bs, slice_header, sps, pps):
             result['chroma_offset_l0'].append(co_list)
 
     # 4) L1 (B-slice : slice_type % 5 == 1)
-    if (slice_header['slice_type'] % 5) == 1:
+    if slice_header['slice_type'] == 'B':
         result['luma_weight_l1_flag'] = []
         result['luma_weight_l1'] = []
         result['luma_offset_l1'] = []

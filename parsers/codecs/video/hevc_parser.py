@@ -4,6 +4,15 @@ import struct
 import numpy as np
 from bitstring import BitStream, ReadError
 
+# HEVC CABAC support
+try:
+    from .hevc_cabac import CabacDecoder, ContextModel
+    from .cabac_tables import init_values as CABAC_INIT_VALUES
+except Exception:
+    CabacDecoder = None
+    ContextModel = None
+    CABAC_INIT_VALUES = {}
+
 NAL_UNIT_TYPES = {
     0: "Trail_N",
     1: "Trail_R",
@@ -64,6 +73,11 @@ NAL_UNIT_TYPES = {
     62: "UNSPEC62",
     63: "UNSPEC63"
 }
+
+# for context
+sps_list = list()
+pps_list = list()
+vps_list = list()
 
 def remove_emulation_prevention_bytes(data):
     # 0x000003 is the emulation prevention sequence
@@ -127,10 +141,12 @@ def read_uint_safe(bs, bits):
 
 def parse_hevc_nal_units(video_stream_data, sps, pps, vps):
     nal_units = []
-    vps_list, sps_list, pps_list = [], [], []
     parsed_vps, parsed_sps, parsed_pps = [], [], []
     parsed_sei_prefix, parsed_sei_suffix, parsed_slice_segments = [], [], []
-    
+    global sps_list
+    global pps_list
+    global vps_list
+
     # For abnormal video files
     if sps is not None:
         sps_list = [{'raw_data': remove_emulation_prevention_bytes(sps[2:]), 'data': b'\x00\x00\x00\x01' + sps}, None, None]
@@ -1037,27 +1053,29 @@ def parse_short_term_ref_pic_set(bs, st_rps_idx, num_short_term_ref_pic_sets):
 def parse_sei_message(bs):
     sei_message = {}
 
-    # Parse payloadType
-    sei_message['payload_type'] = 0
-    while not bs.pos % 8 == 0:  # byte alignment check
-        bit = read_uint_safe(bs, 1)
-        if bit is not None:
-            sei_message['payload_type'] += bit
-    while bs.peek('uint:8') == 0xFF:
-        sei_message['payload_type'] += 255
-        bs.read(8)  # We need to skip these bytes
-    payload_type_additional = read_uint_safe(bs, 8)
-    if payload_type_additional is not None:
-        sei_message['payload_type'] += payload_type_additional
+    payload_type = 0
+    while True:
+        if bs.pos + 8 > bs.len:
+            return None
+        byte = read_uint_safe(bs, 8)
+        if byte is None:
+            return None
+        payload_type += byte
+        if byte != 0xFF:
+            break
+    sei_message['payload_type'] = payload_type
 
-    # Parse payloadSize
-    sei_message['payload_size'] = 0
-    while bs.peek('uint:8') == 0xFF:
-        sei_message['payload_size'] += 255
-        bs.read(8)  # We need to skip these bytes
-    payload_size_additional = read_uint_safe(bs, 8)
-    if payload_size_additional is not None:
-        sei_message['payload_size'] += payload_size_additional
+    payload_size = 0
+    while True:
+        if bs.pos + 8 > bs.len:
+            return None
+        byte = read_uint_safe(bs, 8)
+        if byte is None:
+            return None
+        payload_size += byte
+        if byte != 0xFF:
+            break
+    sei_message['payload_size'] = payload_size
 
     return sei_message
 
@@ -1197,29 +1215,45 @@ def parse_sei_payload(bs, payload_type, payload_size, sps=None):
 
 def parse_sei_prefix(data, sps):
     bs = BitStream(data)
-    sei_prefix = {}
-    sei_prefix['messages'] = []
+    sei_messages = []
 
-    while bs.pos < len(bs) - 8:
+    while bs.pos + 8 <= bs.len:
+        if bs.peek('uint:8') == 0x80:
+            break
         message = parse_sei_message(bs)
-        if message['payload_type'] is not None and message['payload_size'] is not None:
-            payload = parse_sei_payload(bs, message['payload_type'], message['payload_size'], sps)
-            sei_prefix['messages'].append(payload)
+        if message is None:
+            break
+        payload_size = message['payload_size']
+        if payload_size is None or bs.pos + (payload_size * 8) > bs.len:
+            break
+        sei_messages.append({
+            'payload_type': message['payload_type'],
+            'payload_size': payload_size,
+            'payload_data': bs.read(f'bytes:{payload_size}')
+        })
 
-    return sei_prefix
+    return sei_messages
 
 def parse_sei_suffix(data, sps):
     bs = BitStream(data)
-    sei_suffix = {}
-    sei_suffix['messages'] = []
+    sei_messages = []
 
-    while bs.pos < len(bs) - 8:  # Ensure we have at least one byte left
+    while bs.pos + 8 <= bs.len:
+        if bs.peek('uint:8') == 0x80:
+            break
         message = parse_sei_message(bs)
-        if message['payload_type'] is not None and message['payload_size'] is not None:
-            payload = parse_sei_payload(bs, message['payload_type'], message['payload_size'], sps)
-            sei_suffix['messages'].append(payload)
+        if message is None:
+            break
+        payload_size = message['payload_size']
+        if payload_size is None or bs.pos + (payload_size * 8) > bs.len:
+            break
+        sei_messages.append({
+            'payload_type': message['payload_type'],
+            'payload_size': payload_size,
+            'payload_data': bs.read(f'bytes:{payload_size}')
+        })
 
-    return sei_suffix
+    return sei_messages
 
 def parse_buffering_period(bs, sps):
     bp = {}
@@ -2115,6 +2149,14 @@ def parse_slice_segment(data, nal_unit_type, sps, pps, shared_state=None):
     # Parse slice_segment_header
     slice_segment['header'] = parse_slice_segment_header(bs, nal_unit_type, sps, pps)
 
+    # Parse slice_segment_data right after header (use spec-ordered external parser)
+    try:
+        from .hevc_slice_data_parser import parse_slice_segment_data as _parse_slice_segment_data
+        slice_segment['data'] = _parse_slice_segment_data(bs, slice_segment['header'], sps, pps, shared_state)
+    except Exception as e:
+        # As a safeguard, return an error payload when external parser is unavailable
+        slice_segment['data'] = {'error': f'slice_data_parse_failed: {e}'}
+
     return slice_segment
 
 
@@ -2379,6 +2421,72 @@ def parse_pred_weight_table(bs, slice_header, sps, num_ref_idx_l0_active_minus1,
     return pred_weight_table
 
 
+
+def _init_cabac_contexts_for_slice(slice_header, sps, pps):
+    """
+    Initialize CABAC context models for this slice using init tables.
+
+    This function prepares context model containers keyed by syntax groups.
+    Note: Detailed ctxIdx selection per bin is handled in element parsers.
+    """
+    contexts = {}
+    if ContextModel is None or not CABAC_INIT_VALUES:
+        return contexts
+
+    # Create ContextModel arrays for each known group
+    for key, values in CABAC_INIT_VALUES.items():
+        # Initialize with neutral starting state; detailed mapping from initValue
+        # to (pstate, mps) is performed in element-specific functions.
+        contexts[key] = [ContextModel(32, 0) for _ in values]
+    return contexts
+
+
+def parse_slice_segment_data(bs, slice_header, sps, pps, shared_state=None):
+    """
+    Parse slice_segment_data() following the header.
+
+    This sets up the CABAC decoder and prepares containers for CTU/CU/TU data.
+    """
+    data = {}
+
+    # Initialize CABAC decoder
+    if 'cabac' in (shared_state or {}):
+        cabac = shared_state['cabac']
+        cabac.bs = bs
+    else:
+        cabac = CabacDecoder(bs) if CabacDecoder is not None else None
+        if isinstance(shared_state, dict):
+            shared_state['cabac'] = cabac
+
+    # Prepare context models for this slice
+    contexts = _init_cabac_contexts_for_slice(slice_header, sps, pps)
+    data['contexts_initialized'] = bool(contexts)
+
+    # CTU container (to be filled by coding_tree_unit parsing)
+    data['ctus'] = []
+
+    # Attempt to read terminating bin to detect end_of_slice_segment_flag
+    # In a full implementation, this happens after decoding each CTU.
+    if cabac is not None:
+        try:
+            end_flag = cabac.decode_terminate()
+        except Exception:
+            end_flag = None
+    else:
+        end_flag = None
+    data['end_of_slice_segment_flag'] = end_flag
+
+    # CABAC alignment one bit(s) up to next byte boundary (if any trailing data)
+    # Per spec, alignment is a single '1' followed by 0s to byte boundary.
+    # Here we non-destructively check alignment if there are remaining bits.
+    if bs.pos % 8 != 0:
+        # Consume an alignment '1' and pad zeros
+        bit = read_bool_safe(bs)
+        if bit is not None:
+            while bs.pos % 8 != 0:
+                _ = read_bool_safe(bs)
+
+    return data
 
 def parse_aud(data):
     bs = BitStream(data)
